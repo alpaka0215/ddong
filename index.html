@@ -65,6 +65,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 .rank .empty{display:block;text-align:center;background:none;color:var(--sub)}
 @media (prefers-reduced-motion:reduce){.btn:active{transform:none}}
 </style>
+<script src="https://cdn.jsdelivr.net/npm/nostr-tools@2.26.1/lib/nostr.bundle.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -224,75 +225,92 @@ function die(){
   },750);
 }
 
-/* ---------- 랭킹 ---------- */
+/* ---------- 랭킹 (Nostr 릴레이) ---------- */
 const reg=$('reg'),nickI=$('nick'),regB=$('regB'),regM=$('regM');
 const evS=$('evS'),rkS=$('rkS'),rkList=$('rkList'),rkN=$('rkN'),evList=$('evList');
-let db=null,me=null,online=false,loaded=false,waitNote='',board=[],myBest=0,lastScore=0,lastEvOn=0,canWrite=true;
+const RELAYS=['wss://relay.damus.io','wss://nos.lol','wss://relay.primal.net','wss://relay.snort.social'];
+const KIND=30078,DTAG='ddong-pihagi-rank-v1';
+const NT=window.NostrTools||null;
+let myEntry=null,pool=null,sk=null,me=null,online=!!NT,loaded=false,loading=false,board=[],myBest=0,lastScore=0,lastEvOn=0;
 let local=[];try{local=JSON.parse(localStorage.getItem('ddong-rank')||'[]')}catch(e){}
 let nick='';try{nick=localStorage.getItem('ddong-nick')||''}catch(e){}
+try{myBest=+localStorage.getItem('ddong-netbest')||0}catch(e){}
+const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+const fromHex=h=>new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));
+if(NT){
+  try{
+    let h=null;try{h=localStorage.getItem('ddong-key')}catch(e){}
+    if(!h||!/^[0-9a-f]{64}$/.test(h)){h=toHex(NT.generateSecretKey());try{localStorage.setItem('ddong-key',h)}catch(e){}}
+    sk=fromHex(h);me=NT.getPublicKey(sk);pool=new NT.SimplePool();
+  }catch(e){online=false}
+}
 function qualifies(s){
   if(s<=0)return false;
-  if(online&&canWrite)return s>myBest;
+  if(online)return s>myBest;
   return local.length<10||s>local[local.length-1].score;
 }
 function saveLocal(entry){
   local.push(entry);local.sort((a,b)=>b.score-a.score);local=local.slice(0,10);
   try{localStorage.setItem('ddong-rank',JSON.stringify(local))}catch(e){}
 }
+function parse(ev){
+  try{
+    const c=JSON.parse(ev.content);const sc=Math.floor(+c.score);
+    if(!Number.isFinite(sc)||sc<1||sc>99999)return null;
+    return {id:ev.pubkey,nick:String(c.nick||'익명의 똥').slice(0,10),score:sc,title:rank(sc),ev:Math.max(0,Math.min(EVENTS.length,Math.floor(+c.ev)||0)),at:ev.created_at};
+  }catch(e){return null}
+}
+async function fetchBoard(){
+  if(!online||loading)return;loading=true;renderRank();
+  try{
+    const evs=await pool.querySync(RELAYS,{kinds:[KIND],'#d':[DTAG],limit:500},{maxWait:5000});
+    const best=new Map();
+    for(const ev of evs){const r=parse(ev);if(!r)continue;const o=best.get(r.id);if(!o||r.at>o.at)best.set(r.id,r)}
+    if(myEntry&&(!best.has(me)||best.get(me).at<myEntry.at))best.set(me,myEntry);
+    board=[...best.values()].sort((a,b)=>b.score-a.score||a.at-b.at);
+    const mine=best.get(me);if(mine){myBest=Math.max(myBest,mine.score);if(!nick)nick=mine.nick}
+    loaded=true;
+  }catch(e){}
+  loading=false;renderRank();
+}
 async function submit(){
   const n=nickI.value.trim().slice(0,10)||'익명의 똥';nick=n;try{localStorage.setItem('ddong-nick',n)}catch(e){}
-  const entry={nick:n,score:lastScore,title:rank(lastScore),ev:lastEvOn,at:Date.now()};
-  regB.disabled=true;
-  if(online&&canWrite){
+  const s=lastScore;regB.disabled=true;
+  if(online){
+    regM.hidden=false;regM.textContent='릴레이에 올리는 중…';
     try{
-      await db.doc('scores/'+me).set(entry);myBest=lastScore;
-      const place=board.filter(r=>r.id!==me&&+r.score>lastScore).length+1;
-      regM.textContent='등록 완료! 현재 '+place+'위';
+      const ev=NT.finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags:[['d',DTAG],['t','ddong-pihagi']],content:JSON.stringify({nick:n,score:s,ev:lastEvOn,v:1})},sk);
+      const res=await Promise.allSettled(pool.publish(RELAYS,ev,{maxWait:6000}));
+      const ok=res.filter(r=>r.status==='fulfilled').length;
+      if(!ok)throw new Error('none');
+      myBest=s;try{localStorage.setItem('ddong-netbest',s)}catch(e){}
+      const r=parse(ev);myEntry=r;board=board.filter(x=>x.id!==me);board.push(r);board.sort((a,b)=>b.score-a.score||a.at-b.at);
+      regM.textContent='전체 랭킹 등록 완료! 현재 '+(board.findIndex(x=>x.id===me)+1)+'위';
+      reg.hidden=true;
     }catch(e){
-      canWrite=false;saveLocal(entry);
-      regM.textContent='이 링크에선 온라인 등록 권한이 없어서 이 기기에만 저장했어요';
+      regM.textContent='릴레이 연결이 안 돼서 못 올렸어요. 잠시 후 다시 눌러보세요.';regB.disabled=false;return;
     }
   }else{
-    saveLocal(entry);
-    regM.textContent='이 기기 랭킹에 등록! '+(local.findIndex(r=>r===entry)+1)+'위';
+    const entry={nick:n,score:s,title:rank(s),ev:lastEvOn,at:Date.now()};saveLocal(entry);
+    regM.textContent='이 기기 랭킹에 등록! '+(local.indexOf(entry)+1)+'위';regM.hidden=false;reg.hidden=true;
   }
-  reg.hidden=true;regM.hidden=false;renderRank();
+  renderRank();
 }
 regB.addEventListener('click',submit);
 nickI.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();submit()}});
 
 function renderRank(){
-  const useOnline=online&&canWrite||online&&board.length;
-  const rows=useOnline?board:local;
-  rkN.textContent=useOnline
-    ?(loaded?'이 게임 링크로 플레이한 사람 전체 · 각자 최고 기록만 남아요':(waitNote||'불러오는 중…'))
-    :'이 기기 랭킹이에요. claude.ai 링크에서 하면 다 같이 겨루는 랭킹이 돼요.';
-  if(!rows.length){rkList.innerHTML='<li class="empty">아직 아무도 없어요. 첫 번째 똥이 되세요.</li>';return}
-  rkList.innerHTML=rows.slice(0,30).map((r,i)=>{
-    const mine=useOnline&&r.id===me;
-    return '<li'+(mine?' class="me"':'')+'><span class="n">'+(i+1)+'</span><span class="who"><b>'+esc(r.nick||'익명의 똥')+'</b><span>'+esc(r.title||rank(+r.score||0))+' · 이벤트 '+esc(+r.ev||0)+'/'+EVENTS.length+'</span></span><span class="s">'+esc(+r.score||0)+'</span></li>';
+  const rows=online?board:local;
+  rkN.textContent=online
+    ?(loading&&!loaded?'랭킹 불러오는 중…':loaded?'이 게임 링크로 플레이한 사람 전체 · 각자 최고 기록만 남아요':'랭킹 서버(릴레이)에 연결이 안 돼요. 잠시 후 다시 열어보세요.')
+    :'이 기기 랭킹이에요. 게임 사이트 주소로 열면 다 같이 겨루는 랭킹이 돼요.';
+  if(!rows.length){rkList.innerHTML=loading?'':'<li class="empty">아직 아무도 없어요. 첫 번째 똥이 되세요.</li>';return}
+  rkList.innerHTML=rows.slice(0,50).map((r,i)=>{
+    const mine=online&&r.id===me;
+    return '<li'+(mine?' class="me"':'')+'><span class="n">'+(i+1)+'</span><span class="who"><b>'+esc(r.nick||'익명의 똥')+(mine?' (나)':'')+'</b><span>'+esc(r.title||rank(+r.score||0))+' · 이벤트 '+esc(+r.ev||0)+'/'+EVENTS.length+'</span></span><span class="s">'+esc(+r.score||0)+'</span></li>';
   }).join('');
 }
-(async()=>{
-  try{
-    if(!window.claude||!window.claude.use)return;
-    const [d,u]=await Promise.all([window.claude.use('db'),window.claude.use('user')]);
-    if(!d||!u)return;
-    const id=await u.id();if(!id)return;
-    db=d;me=id;online=true;
-    try{const w=await u.can('data.write');if(w===false)canWrite=false}catch(e){}
-    const timer=setTimeout(()=>{waitNote='랭킹 서버가 아직 응답이 없어요. 잠시 후 다시 열어보세요.';renderRank()},10000);
-    const unsubRank=db.collection('scores').orderBy('score','desc').limit(30).onSnapshot(snap=>{
-      if(!snap.metadata.fromCache){clearTimeout(timer);loaded=true}
-      board=snap.docs.map(d=>Object.assign({id:d.id},d.data()));
-      const mine=board.find(r=>r.id===me);if(mine)myBest=Math.max(myBest,+mine.score||0);
-      renderRank();
-    },()=>{clearTimeout(timer);online=false;renderRank()});
-    db.doc('scores/'+me).get().then(s=>{if(s.exists){const v=s.data();myBest=Math.max(myBest,+v.score||0);if(!nick&&v.nick)nick=String(v.nick)}}).catch(()=>{});
-    renderRank();
-  }catch(e){}
-})();
-
+if(online)fetchBoard();
 /* ---------- 이벤트 설정 ---------- */
 function renderEv(){
   evList.innerHTML=EVENTS.map(e=>'<label class="ev"><input type="checkbox" data-id="'+e.id+'"'+(off.has(e.id)?'':' checked')+'><b>'+e.t+'</b><em>'+e.x+'</em></label>').join('');
@@ -303,7 +321,7 @@ $('evAll').addEventListener('click',()=>{off.clear();saveOff();renderEv()});
 $('evNone').addEventListener('click',()=>{off=new Set(EVENTS.map(e=>e.id));saveOff();renderEv()});
 $('evB').addEventListener('click',()=>{renderEv();evS.hidden=false});
 $('evClose').addEventListener('click',()=>{evS.hidden=true});
-$('rkB').addEventListener('click',()=>{renderRank();rkS.hidden=false});
+$('rkB').addEventListener('click',()=>{renderRank();rkS.hidden=false;fetchBoard()});
 $('rkClose').addEventListener('click',()=>{rkS.hidden=true});
 copyB.addEventListener('click',async()=>{
   const s=score(),txt='똥 피하기 '+s+'점, 칭호 「'+rank(s)+'」 받음. 너도 맞아봐';
