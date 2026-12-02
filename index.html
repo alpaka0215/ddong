@@ -228,7 +228,10 @@ function die(){
 /* ---------- 랭킹 (Nostr 릴레이) ---------- */
 const reg=$('reg'),nickI=$('nick'),regB=$('regB'),regM=$('regM');
 const evS=$('evS'),rkS=$('rkS'),rkList=$('rkList'),rkN=$('rkN'),evList=$('evList');
-const RELAYS=['wss://relay.damus.io','wss://nos.lol','wss://relay.primal.net','wss://relay.snort.social'];
+const RELAYS=['wss://relay.damus.io','wss://nos.lol','wss://relay.primal.net','wss://relay.snort.social','wss://nostr.mom','wss://relay.nostr.net','wss://offchain.pub','wss://nostr-pub.wellorder.net'];
+let relayOk=0,relayWhy='';
+const short=x=>String(x&&x.message||x||'').replace(/^Error:\s*/,'').slice(0,70);
+const host=u=>u.replace('wss://','');
 const KIND=30078,DTAG='ddong-pihagi-rank-v1';
 const NT=window.NostrTools||null;
 let myEntry=null,pool=null,sk=null,me=null,online=!!NT,loaded=false,loading=false,board=[],myBest=0,lastScore=0,lastEvOn=0;
@@ -263,7 +266,16 @@ function parse(ev){
 async function fetchBoard(){
   if(!online||loading)return;loading=true;renderRank();
   try{
-    const evs=await pool.querySync(RELAYS,{kinds:[KIND],'#d':[DTAG],limit:500},{maxWait:5000});
+    const {evs,rs}=await new Promise(resolve=>{
+      const evs=[];let done=false;const fin=rs=>{if(!done){done=true;resolve({evs,rs:rs||[]})}};
+      setTimeout(()=>fin(null),9000);
+      pool.subscribeEose(RELAYS,{kinds:[KIND],'#d':[DTAG],limit:500},{maxWait:5000,onevent(e){evs.push(e)},onclose(rs){fin(rs)}});
+    });
+    const okRs=rs.filter(r=>/eose/i.test(String(r.reason)));
+    relayOk=rs.length?okRs.length:(evs.length?1:0);
+    const bad=rs.find(r=>!/eose/i.test(String(r.reason)));
+    relayWhy=bad?host(bad.url)+': '+short(bad.reason):(rs.length?'':'응답 시간 초과');
+    if(!relayOk&&!evs.length)throw new Error('no relay');
     const best=new Map();
     for(const ev of evs){const r=parse(ev);if(!r)continue;const o=best.get(r.id);if(!o||r.at>o.at)best.set(r.id,r)}
     if(myEntry&&(!best.has(me)||best.get(me).at<myEntry.at))best.set(me,myEntry);
@@ -282,13 +294,13 @@ async function submit(){
       const ev=NT.finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags:[['d',DTAG],['t','ddong-pihagi']],content:JSON.stringify({nick:n,score:s,ev:lastEvOn,v:1})},sk);
       const res=await Promise.allSettled(pool.publish(RELAYS,ev,{maxWait:6000}));
       const ok=res.filter(r=>r.status==='fulfilled').length;
-      if(!ok)throw new Error('none');
+      if(!ok){const i=res.findIndex(r=>r.status==='rejected');throw new Error(host(RELAYS[i])+': '+short(res[i].reason))}
       myBest=s;try{localStorage.setItem('ddong-netbest',s)}catch(e){}
       const r=parse(ev);myEntry=r;board=board.filter(x=>x.id!==me);board.push(r);board.sort((a,b)=>b.score-a.score||a.at-b.at);
-      regM.textContent='전체 랭킹 등록 완료! 현재 '+(board.findIndex(x=>x.id===me)+1)+'위';
+      regM.textContent='전체 랭킹 등록 완료! 현재 '+(board.findIndex(x=>x.id===me)+1)+'위 (릴레이 '+ok+'/'+RELAYS.length+'곳 저장)';
       reg.hidden=true;
     }catch(e){
-      regM.textContent='릴레이 연결이 안 돼서 못 올렸어요. 잠시 후 다시 눌러보세요.';regB.disabled=false;return;
+      regM.textContent='릴레이 8곳 모두 실패해서 못 올렸어요. 다시 눌러보세요. [원인: '+short(e)+']';regB.disabled=false;return;
     }
   }else{
     const entry={nick:n,score:s,title:rank(s),ev:lastEvOn,at:Date.now()};saveLocal(entry);
@@ -302,7 +314,7 @@ nickI.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();subm
 function renderRank(){
   const rows=online?board:local;
   rkN.textContent=online
-    ?(loading&&!loaded?'랭킹 불러오는 중…':loaded?'이 게임 링크로 플레이한 사람 전체 · 각자 최고 기록만 남아요':'랭킹 서버(릴레이)에 연결이 안 돼요. 잠시 후 다시 열어보세요.')
+    ?(loading&&!loaded?'랭킹 불러오는 중…':loaded?'이 게임 링크로 플레이한 사람 전체 · 각자 최고 기록만 남아요 (릴레이 '+relayOk+'/'+RELAYS.length+'곳 연결)':'랭킹 서버(릴레이)에 연결이 안 돼요. 와이파이↔LTE를 바꿔서 다시 열어보세요. [원인: '+(relayWhy||'알 수 없음')+']')
     :'이 기기 랭킹이에요. 게임 사이트 주소로 열면 다 같이 겨루는 랭킹이 돼요.';
   if(!rows.length){rkList.innerHTML=loading?'':'<li class="empty">아직 아무도 없어요. 첫 번째 똥이 되세요.</li>';return}
   rkList.innerHTML=rows.slice(0,50).map((r,i)=>{
