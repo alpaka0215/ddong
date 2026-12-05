@@ -589,7 +589,7 @@ function update(dt){
     if(spawnT<=0){
       const r=11+Math.random()*9;
       poops.push({x:r+Math.random()*(W-2*r),y:-r,r,vy:140+Math.min(t,90)*4+Math.random()*90,vx:t>20&&Math.random()<.25?(Math.random()-.5)*90:0,rot:Math.random()*.6-.3,vr:(Math.random()-.5)*2});
-      const iv=Math.max(.13,.55-t*.006);spawnT=fx.rain?iv/3.2:iv;
+      const iv=Math.max(.17,.55-t*.006);spawnT=fx.rain?iv/3.2:iv;
     }
     const pr=(fx.small?.6:1)*14*(1-.06*lv('slim'));
     itemT-=dt;
